@@ -6,15 +6,63 @@
 
 **Example trader:** Check performance on [Predictfolio](https://predictfolio.com/dashboard/0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b)
 
-## 🚀 Quick Start
+---
 
-**New to the bot?** Get started in 5 minutes with our [Quick Start Guide](./docs/QUICK_START.md).
+## 🎉 NEW: User-Friendly Updates!
 
-**Want to test strategies first?** Try [Simulation Quick Start](./SIMULATION_QUICKSTART.md) to backtest without risking funds.
+This bot is now **much easier to use**! New features include:
 
-Already familiar? Jump to [Installation](#installation) below.
+- 🧙 **Interactive Setup Wizard** - No more manual config editing
+- 🏥 **Enhanced Health Check** - Diagnose issues instantly  
+- 📚 **Complete Getting Started Guide** - Step-by-step for beginners
+- ✨ **Better Error Messages** - Know exactly what's wrong and how to fix it
+- 🆘 **Help Command** - See all available commands
+
+**Never used this bot before?** You can set it up in under 10 minutes! [See what's new →](./IMPROVEMENTS.md)
 
 ---
+
+## 📖 Table of Contents
+
+- [Quick Start](#-quick-start)
+- [What You Need](#-what-you-need)
+- [Installation](#️-installation)
+- [How It Works](#how-it-works)
+- [Features](#features)
+- [Configuration](#configuration)
+- [Safety & Risk Management](#safety-and-risk-management)
+- [Troubleshooting](#-troubleshooting)
+- [Documentation](#documentation)
+
+---
+
+## 🚀 Quick Start
+
+**🎯 First time here? Start with the [📖 GETTING STARTED GUIDE](./GETTING_STARTED.md)**
+
+It covers everything step-by-step: wallet setup, funding, configuration, and more!
+
+### Already know what you're doing?
+
+```bash
+# 1. Clone and install
+git clone <repository-url>
+cd polymarket-copytrading-bot
+npm install
+
+# 2. Run interactive setup wizard
+npm run setup
+
+# 3. Build and start
+npm run build
+npm run health-check  # Verify everything works
+npm start             # Start trading!
+```
+
+**Alternative guides:**
+- 📚 **[Detailed Getting Started](./GETTING_STARTED.md)** - Complete beginner-friendly guide
+- ⚡ **[Quick Start Guide](./docs/QUICK_START.md)** - 5-minute setup for experienced users
+- 🐳 **[Docker Deployment](./docs/DOCKER.md)** - Deploy with containers
 
 ## Overview
 
@@ -55,53 +103,73 @@ The bot ensures you maintain proportional exposure relative to the traders you f
 - **Secure** - No credential exposure in logs, wallet addresses masked with `****`, private keys stay local
 - **Price Protection** - Built-in slippage checks to avoid unfavorable fills
 
-## Installation
+## 📋 What You Need
 
-### Prerequisites
+Before you start, make sure you have:
 
-- Node.js v18 or higher
-- MongoDB database (MongoDB Atlas recommended)
-- Polygon wallet with USDC balance
-- Small amount of POL (formerly MATIC) for gas fees (~$5-10)
+| Requirement | Where to Get It | Cost |
+|-------------|----------------|------|
+| **Node.js v18+** | [nodejs.org](https://nodejs.org) | Free |
+| **MongoDB Database** | [MongoDB Atlas](https://www.mongodb.com/cloud/atlas/register) | Free tier available |
+| **Polygon Wallet** | [MetaMask](https://metamask.io) or any Web3 wallet | Free |
+| **USDC on Polygon** | [Bridge from Ethereum](https://wallet.polygon.technology/polygon/bridge/deposit) or buy on exchange | Your trading capital |
+| **POL/MATIC** | Any crypto exchange | ~$5-10 for gas fees |
+| **RPC Endpoint** | [Infura](https://infura.io) or [Alchemy](https://www.alchemy.com) | Free tier available |
 
-### Setup Steps
+**💡 Tip:** Use the interactive setup wizard (`npm run setup`) - it will guide you through getting all of these!
 
-1. **Clone and Install**
+## 🛠️ Installation
 
-    ```bash
-    git clone <repository-url>
-    cd polymarket-copy-trading-bot-v1
-    npm install
-    ```
+### Option 1: Interactive Setup (Recommended)
 
-2. **Configure Environment**
+The easiest way to get started:
 
-    ```bash
-    cp .env.example .env
-    ```
+```bash
+# 1. Clone the repository
+git clone <repository-url>
+cd polymarket-copytrading-bot
 
-    Edit `.env` with your settings:
+# 2. Install dependencies
+npm install
 
-    ```bash
-    # Traders to copy (comma-separated or JSON array)
-    USER_ADDRESSES = '0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b, 0x6bab41a0dc40d6dd4c1a915b8c01969479fd1292'
+# 3. Run the interactive setup wizard
+npm run setup
 
-    # Your trading wallet
-    PROXY_WALLET = 'your_polygon_wallet_address'
-    PRIVATE_KEY = 'your_private_key_without_0x_prefix'
+# 4. Build and start
+npm run build
+npm start
+```
 
-    # Database and RPC
-    MONGO_URI = 'mongodb+srv://user:pass@cluster.mongodb.net/database'
-    RPC_URL = 'https://polygon-mainnet.infura.io/v3/YOUR_PROJECT_ID'
-    ```
+The setup wizard will ask you simple questions and create your configuration automatically.
 
-3. **Build and Run**
-    ```bash
-    npm run build
-    npm start
-    ```
+### Option 2: Manual Setup
 
-**📖 For detailed setup instructions, see the [Quick Start Guide](./docs/QUICK_START.md).**
+If you prefer to configure manually:
+
+```bash
+# 1. Clone and install
+git clone <repository-url>
+cd polymarket-copytrading-bot
+npm install
+
+# 2. Create configuration file
+# Note: Create a file named .env with the following content:
+
+USER_ADDRESSES='0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b'
+PROXY_WALLET='your_polygon_wallet_address'
+PRIVATE_KEY='your_private_key_without_0x_prefix'
+MONGO_URI='mongodb+srv://user:pass@cluster.mongodb.net/database'
+RPC_URL='https://polygon-mainnet.infura.io/v3/YOUR_PROJECT_ID'
+CLOB_HTTP_URL='https://clob.polymarket.com/'
+CLOB_WS_URL='wss://ws-subscriptions-clob.polymarket.com/ws'
+USDC_CONTRACT_ADDRESS='0x2791Bca1f2de4661ED88A30C99A7a9449Aa84174'
+
+# 3. Build and run
+npm run build
+npm start
+```
+
+**📖 For step-by-step manual setup, see the [Quick Start Guide](./docs/QUICK_START.md).**
 
 ---
 
@@ -287,41 +355,68 @@ This feature is especially useful when copying traders who:
 
 ---
 
-## Documentation
+## 📚 Documentation
 
-- **[Quick Start Guide](./docs/QUICK_START.md)** - Get running in 5 minutes
-- **[Multi-Trader Guide](./docs/MULTI_TRADER_GUIDE.md)** - Advanced multi-trader setup
-- **[Position Tracking System](./docs/POSITION_TRACKING.md)** - How accurate position tracking works (NEW!)
-- **[Simulation Runner Guide](./docs/SIMULATION_RUNNER_GUIDE.md)** - Backtest strategies before going live
-- **[Simulation Guide](./docs/SIMULATION_GUIDE.md)** - How profitability simulation works
-- **[Funding Guide](./docs/FUNDING_GUIDE.md)** - How to fund your wallet with USDC and POL
-- **[Logging Preview](./docs/LOGGING_PREVIEW.md)** - See what the console output looks like
+### Getting Started
+- **[🚀 Getting Started Guide](./GETTING_STARTED.md)** - **START HERE** - Complete beginner's guide
+- **[⚡ Quick Start](./docs/QUICK_START.md)** - 5-minute setup for experienced users
+- **[🎉 What's New](./IMPROVEMENTS.md)** - Recent user-friendly improvements
+
+### Advanced Guides
+- **[🐳 Docker Deployment](./docs/DOCKER.md)** - Deploy with containers
+- **[👥 Multi-Trader Guide](./docs/MULTI_TRADER_GUIDE.md)** - Copy multiple traders
+- **[📍 Position Tracking](./docs/POSITION_TRACKING.md)** - How position tracking works
+- **[💰 Funding Guide](./docs/FUNDING_GUIDE.md)** - How to fund your wallet
+
+### Testing & Analysis
+- **[🧪 Simulation Guide](./docs/SIMULATION_GUIDE.md)** - Backtest strategies
+- **[🔬 Simulation Runner](./docs/SIMULATION_RUNNER_GUIDE.md)** - Advanced backtesting
+- **[📊 Logging Preview](./docs/LOGGING_PREVIEW.md)** - Console output examples
 
 ---
 
-## Troubleshooting
+## 🆘 Troubleshooting
 
 ### Common Issues
 
-**Bot not detecting trades:**
+#### ❌ "Missing required environment variables"
+**Solution:** Run `npm run setup` to create your .env file, or manually create one with all required fields.
 
-- Verify trader addresses are correct
-- Check that traders are actively trading
-- Ensure MongoDB connection is stable
+#### ❌ "MongoDB connection failed"
+**Solutions:**
+- Check your MONGO_URI is correct
+- Whitelist your IP in MongoDB Atlas (or allow 0.0.0.0/0 for testing)
+- Verify database user has read/write permissions
 
-**Trades failing to execute:**
+#### ❌ "Bot not detecting trades"
+**Solutions:**
+- Verify trader addresses are correct (check on Polymarket)
+- Ensure traders are actively trading (check their recent activity)
+- Check bot logs for API errors
 
-- Confirm USDC balance in `PROXY_WALLET`
-- Verify you have MATIC for gas fees
-- Check `RPC_URL` is responding (try pinging endpoint)
+#### ❌ "Insufficient balance" when executing trades
+**Solutions:**
+- Add USDC to your PROXY_WALLET on Polygon network
+- Get POL (MATIC) for gas fees (~$5-10 worth)
+- Check your balance: `npm run check-proxy`
 
-**Price slippage errors:**
+#### ❌ "Price slippage too high"
+**Solutions:**
+- Market moved too fast between detection and execution
+- Try increasing FETCH_INTERVAL from 1 to 2-3 seconds
+- Current tolerance is $0.05 - you can modify this in code if needed
 
-- Current slippage tolerance is $0.05
-- Markets may be moving too fast
-- Consider increasing `FETCH_INTERVAL` to reduce race conditions
+#### 💡 Still having issues?
 
-For more help, see the full troubleshooting section in [Quick Start Guide](./docs/QUICK_START.md).
+1. **Run health check:** `npm run health-check`
+2. **Check documentation:** [Quick Start Guide](./docs/QUICK_START.md)
+3. **Open an issue:** Include error messages (remove private keys!) and steps to reproduce
+
+### Getting Help
+
+- 📖 **[Quick Start Guide](./docs/QUICK_START.md)** - Detailed setup instructions
+- 🐳 **[Docker Guide](./docs/DOCKER.md)** - Alternative deployment method
+- 💬 **GitHub Issues** - Report bugs or ask questions
 
 ---
 
