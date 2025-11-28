@@ -2,7 +2,13 @@
 
 /**
  * Post-install message to help users get started
+ * Skips in CI environments to avoid build failures
  */
+
+// Skip in CI environments
+if (process.env.CI || process.env.CONTINUOUS_INTEGRATION || process.env.GITHUB_ACTIONS) {
+    process.exit(0);
+}
 
 const colors = {
     reset: '\x1b[0m',

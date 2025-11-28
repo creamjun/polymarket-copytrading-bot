@@ -449,3 +449,5 @@ This project is provided as-is for educational and research purposes. Users are 
 ---
 
 **Disclaimer:** This software is for educational purposes only. Trading involves risk of loss. The developers are not responsible for any financial losses incurred while using this bot.
+
+for support, find me on telegram (moooncity)
