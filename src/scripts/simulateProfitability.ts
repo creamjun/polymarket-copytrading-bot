@@ -1,6 +1,6 @@
 import axios from 'axios';
 import { ENV } from '../config/env';
-import getMyBalance from '../utils/getMyBalance';
+import { calculateOrderSize, getTradeMultiplier } from '../config/copyStrategy';
 
 // Simple console colors without chalk
 const colors = {
@@ -82,28 +82,23 @@ interface SimulatedPosition {
 
 const DEFAULT_TRADER_ADDRESS = '0x7c3db723f1d4d8cb9c550095203b686cb11e5c6b';
 const TRADER_ADDRESS = (process.env.SIM_TRADER_ADDRESS || DEFAULT_TRADER_ADDRESS).toLowerCase();
-const STARTING_CAPITAL = 1000; // Симуляция с $1000 начального капитала
+const STARTING_CAPITAL = 1000; // Simulation with $1000 starting capital
 const HISTORY_DAYS = (() => {
     const raw = process.env.SIM_HISTORY_DAYS;
     const value = raw ? Number(raw) : 7;
     return Number.isFinite(value) && value > 0 ? Math.floor(value) : 7;
 })();
-const MULTIPLIER = ENV.TRADE_MULTIPLIER || 1.0;
-const COPY_PERCENTAGE = (() => {
-    const raw = process.env.COPY_PERCENTAGE;
-    const value = raw ? Number(raw) : 10.0;
-    return Number.isFinite(value) && value > 0 ? value : 10.0;
-})(); // % of trader's order size to copy (default: 10%)
-const MIN_ORDER_SIZE = (() => {
-    const raw = process.env.SIM_MIN_ORDER_USD;
-    const value = raw ? Number(raw) : 1.0;
-    return Number.isFinite(value) && value > 0 ? value : 1.0;
-})();
+// Use the same copy strategy config as real execution
+const COPY_STRATEGY_CONFIG = ENV.COPY_STRATEGY_CONFIG;
+// Use the same trade aggregation settings as real execution
+const TRADE_AGGREGATION_ENABLED = ENV.TRADE_AGGREGATION_ENABLED;
+const TRADE_AGGREGATION_WINDOW_SECONDS = ENV.TRADE_AGGREGATION_WINDOW_SECONDS;
+const TRADE_AGGREGATION_MIN_TOTAL_USD = 1.0; // Polymarket minimum
 const MAX_TRADES_LIMIT = (() => {
     const raw = process.env.SIM_MAX_TRADES;
     const value = raw ? Number(raw) : 5000;
     return Number.isFinite(value) && value > 0 ? Math.floor(value) : 5000;
-})(); // Ограничение на количество трейдов для быстрого тестирования
+})(); // Trade limit for faster testing
 
 async function fetchBatch(offset: number, limit: number, sinceTimestamp: number): Promise<Trade[]> {
     const response = await axios.get(
@@ -259,8 +254,18 @@ async function fetchTraderPositions(): Promise<Position[]> {
     }
 }
 
+interface PendingTrade {
+    trade: Trade;
+    orderSize: number;
+    timestamp: number;
+}
+
 async function simulateCopyTrading(trades: Trade[]): Promise<SimulationResult> {
     console.log(colors.cyan('\n🎮 Starting simulation...\n'));
+
+    if (TRADE_AGGREGATION_ENABLED) {
+        console.log(colors.yellow(`📊 Trade aggregation enabled: ${TRADE_AGGREGATION_WINDOW_SECONDS}s window\n`));
+    }
 
     let yourCapital = STARTING_CAPITAL;
     let totalInvested = 0;
@@ -268,118 +273,262 @@ async function simulateCopyTrading(trades: Trade[]): Promise<SimulationResult> {
     let skippedTrades = 0;
 
     const positions = new Map<string, SimulatedPosition>();
+    // Track bought shares per position for accurate SELL calculations (like myBoughtSize in real execution)
+    const trackedBoughtShares = new Map<string, number>();
 
-    for (const trade of trades) {
-        // NEW LOGIC: Copy fixed percentage of trader's order size
-        const baseOrderSize = trade.usdcSize * (COPY_PERCENTAGE / 100);
-        let orderSize = baseOrderSize * MULTIPLIER;
+    // Trade aggregation buffer (same logic as real execution)
+    const aggregationBuffer = new Map<string, PendingTrade[]>();
 
-        // Check if order meets minimum
-        if (orderSize < MIN_ORDER_SIZE) {
-            skippedTrades++;
-            continue;
+    /**
+     * Execute a buy trade (either individual or aggregated)
+     */
+    const executeBuyTrade = (trade: Trade, orderSize: number) => {
+        const positionKey = `${trade.asset}:${trade.outcome}`;
+        const sharesReceived = orderSize / trade.price;
+
+        if (!positions.has(positionKey)) {
+            positions.set(positionKey, {
+                market: trade.market || trade.asset || 'Unknown market',
+                outcome: trade.outcome,
+                sharesHeld: 0,
+                entryPrice: trade.price,
+                exitPrice: null,
+                invested: 0,
+                currentValue: 0,
+                pnl: 0,
+                closed: false,
+                trades: [],
+            });
+            trackedBoughtShares.set(positionKey, 0);
         }
 
-        // Check if we have enough capital
-        if (orderSize > yourCapital * 0.95) {
-            orderSize = yourCapital * 0.95;
-            if (orderSize < MIN_ORDER_SIZE) {
-                skippedTrades++;
-                continue;
+        const pos = positions.get(positionKey)!;
+
+        // Track shares properly
+        pos.sharesHeld += sharesReceived;
+        pos.invested += orderSize;
+        pos.currentValue = pos.sharesHeld * trade.price;
+
+        // Track bought shares for SELL calculations
+        trackedBoughtShares.set(positionKey, (trackedBoughtShares.get(positionKey) || 0) + sharesReceived);
+
+        pos.trades.push({
+            timestamp: trade.timestamp,
+            side: 'BUY',
+            price: trade.price,
+            size: sharesReceived,
+            usdcSize: orderSize,
+            traderPercent: (trade.usdcSize / 100000) * 100,
+            yourSize: orderSize,
+        });
+
+        yourCapital -= orderSize;
+        totalInvested += orderSize;
+        copiedTrades++;
+    };
+
+    /**
+     * Process aggregated trades from buffer
+     */
+    const processAggregatedTrades = (currentTimestamp: number) => {
+        for (const [key, pendingTrades] of aggregationBuffer.entries()) {
+            const firstTrade = pendingTrades[0];
+            const timeElapsed = currentTimestamp - firstTrade.timestamp;
+
+            // Check if window has passed
+            if (timeElapsed >= TRADE_AGGREGATION_WINDOW_SECONDS) {
+                // Calculate total size and weighted average price
+                let totalUsdcSize = 0;
+                let totalValue = 0;
+
+                for (const pending of pendingTrades) {
+                    totalUsdcSize += pending.orderSize;
+                    totalValue += pending.orderSize * pending.trade.price;
+                }
+
+                if (totalUsdcSize >= TRADE_AGGREGATION_MIN_TOTAL_USD) {
+                    // Execute aggregated trade
+                    const avgPrice = totalValue / totalUsdcSize;
+                    const aggregatedTrade: Trade = {
+                        ...firstTrade.trade,
+                        usdcSize: totalUsdcSize,
+                        price: avgPrice,
+                    };
+
+                    executeBuyTrade(aggregatedTrade, totalUsdcSize);
+                } else {
+                    // Skip - total too small
+                    skippedTrades += pendingTrades.length;
+                }
+
+                // Remove from buffer
+                aggregationBuffer.delete(key);
             }
         }
+    };
 
+    for (const trade of trades) {
         const positionKey = `${trade.asset}:${trade.outcome}`;
 
         if (trade.side === 'BUY') {
-            // BUY trade
-            const sharesReceived = orderSize / trade.price;
+            // Process any pending aggregated trades first (based on timestamp)
+            if (TRADE_AGGREGATION_ENABLED) {
+                processAggregatedTrades(trade.timestamp);
+            }
 
-            if (!positions.has(positionKey)) {
-                positions.set(positionKey, {
-                    market: trade.market || trade.asset || 'Unknown market',
-                    outcome: trade.outcome,
-                    sharesHeld: 0, // Initialize shares
-                    entryPrice: trade.price,
-                    exitPrice: null,
-                    invested: 0,
-                    currentValue: 0,
-                    pnl: 0,
-                    closed: false,
-                    trades: [],
+            // BUY LOGIC: Use same copy strategy as real execution
+            const currentPositionValue = positions.has(positionKey)
+                ? positions.get(positionKey)!.invested
+                : 0;
+
+            // Calculate order size using real execution logic
+            const orderCalc = calculateOrderSize(
+                COPY_STRATEGY_CONFIG,
+                trade.usdcSize,
+                yourCapital,
+                currentPositionValue
+            );
+
+            // Skip if order cannot be executed
+            if (orderCalc.finalAmount === 0) {
+                skippedTrades++;
+                continue;
+            }
+
+            const orderSize = orderCalc.finalAmount;
+
+            // TRADE AGGREGATION LOGIC (same as real execution)
+            if (TRADE_AGGREGATION_ENABLED && orderSize < TRADE_AGGREGATION_MIN_TOTAL_USD) {
+                // Add to aggregation buffer
+                const aggKey = `${trade.asset}:${trade.outcome}`;
+
+                if (!aggregationBuffer.has(aggKey)) {
+                    aggregationBuffer.set(aggKey, []);
+                }
+
+                aggregationBuffer.get(aggKey)!.push({
+                    trade,
+                    orderSize,
+                    timestamp: trade.timestamp,
                 });
+
+                // Don't execute immediately - wait for aggregation window
+                continue;
+            }
+
+            // Execute immediately if above threshold or aggregation disabled
+            executeBuyTrade(trade, orderSize);
+        } else if (trade.side === 'SELL') {
+            // SELL LOGIC: Match real execution logic
+            if (!positions.has(positionKey)) {
+                skippedTrades++;
+                continue;
             }
 
             const pos = positions.get(positionKey)!;
 
-            // Track shares properly
-            pos.sharesHeld += sharesReceived;
-            pos.invested += orderSize;
+            if (pos.sharesHeld <= 0) {
+                skippedTrades++;
+                continue;
+            }
+
+            // Get tracked bought shares (like myBoughtSize in real execution)
+            const totalBoughtShares = trackedBoughtShares.get(positionKey) || 0;
+
+            let sharesToSell: number;
+
+            // Calculate trader's sell percentage (need to estimate trader's position size)
+            // This is a limitation of simulation - we don't have real-time trader position data
+            const traderSellShares = trade.size;
+
+            // Estimate trader's position before this sell
+            // We approximate by assuming trader's position is proportional to their order history
+            // This is the best we can do without real-time position data
+            const estimatedTraderPositionBefore = traderSellShares / 0.2; // Assume 20% sell as average
+            const traderSellPercent = Math.min(traderSellShares / estimatedTraderPositionBefore, 1.0);
+
+            // Use tracked bought shares if available (like real execution)
+            if (totalBoughtShares > 0) {
+                sharesToSell = totalBoughtShares * traderSellPercent;
+            } else {
+                sharesToSell = pos.sharesHeld * traderSellPercent;
+            }
+
+            // Apply tiered multiplier (same as real execution SELL logic)
+            const multiplier = getTradeMultiplier(COPY_STRATEGY_CONFIG, trade.usdcSize);
+            sharesToSell *= multiplier;
+
+            // Cap to available shares
+            sharesToSell = Math.min(sharesToSell, pos.sharesHeld);
+
+            // Check minimum (1 token minimum like real execution)
+            if (sharesToSell < 1.0) {
+                skippedTrades++;
+                continue;
+            }
+
+            const sellAmount = sharesToSell * trade.price;
+
+            pos.sharesHeld -= sharesToSell;
             pos.currentValue = pos.sharesHeld * trade.price;
+            pos.exitPrice = trade.price;
 
             pos.trades.push({
                 timestamp: trade.timestamp,
-                side: 'BUY',
+                side: 'SELL',
                 price: trade.price,
-                size: sharesReceived,
-                usdcSize: orderSize,
-                traderPercent: (trade.usdcSize / 100000) * 100, // Placeholder for display
-                yourSize: orderSize,
+                size: sharesToSell,
+                usdcSize: sellAmount,
+                traderPercent: traderSellPercent * 100,
+                yourSize: sellAmount,
             });
 
-            yourCapital -= orderSize;
-            totalInvested += orderSize;
+            yourCapital += sellAmount;
+
+            if (pos.sharesHeld < 0.01) {
+                pos.closed = true;
+                // Calculate final P&L
+                const totalBought = pos.trades
+                    .filter((t) => t.side === 'BUY')
+                    .reduce((sum, t) => sum + t.usdcSize, 0);
+                const totalSold = pos.trades
+                    .filter((t) => t.side === 'SELL')
+                    .reduce((sum, t) => sum + t.usdcSize, 0);
+                pos.pnl = totalSold - totalBought;
+            }
+
             copiedTrades++;
-        } else if (trade.side === 'SELL') {
-            // SELL trade
-            if (positions.has(positionKey)) {
-                const pos = positions.get(positionKey)!;
+        }
+    }
 
-                if (pos.sharesHeld <= 0) {
-                    skippedTrades++;
-                    continue;
-                }
+    // Process any remaining aggregated trades at the end
+    if (TRADE_AGGREGATION_ENABLED && aggregationBuffer.size > 0) {
+        console.log(colors.yellow(`\n📊 Processing ${aggregationBuffer.size} remaining aggregated trade group(s)...\n`));
 
-                // Calculate proportional sell based on trader's order
-                const traderSellShares = trade.usdcSize / trade.price;
-                const traderTotalShares = traderSellShares / 0.1; // Estimate (we don't know trader's exact position)
-                const traderSellPercent = Math.min(traderSellShares / traderTotalShares, 1.0);
+        // Force process all remaining trades (simulate end of time window)
+        for (const [key, pendingTrades] of aggregationBuffer.entries()) {
+            let totalUsdcSize = 0;
+            let totalValue = 0;
 
-                // Sell same proportion of our shares
-                const sharesToSell = Math.min(pos.sharesHeld * traderSellPercent, pos.sharesHeld);
-                const sellAmount = sharesToSell * trade.price;
+            for (const pending of pendingTrades) {
+                totalUsdcSize += pending.orderSize;
+                totalValue += pending.orderSize * pending.trade.price;
+            }
 
-                pos.sharesHeld -= sharesToSell;
-                pos.currentValue = pos.sharesHeld * trade.price;
-                pos.exitPrice = trade.price;
+            if (totalUsdcSize >= TRADE_AGGREGATION_MIN_TOTAL_USD) {
+                // Execute aggregated trade
+                const firstTrade = pendingTrades[0];
+                const avgPrice = totalValue / totalUsdcSize;
+                const aggregatedTrade: Trade = {
+                    ...firstTrade.trade,
+                    usdcSize: totalUsdcSize,
+                    price: avgPrice,
+                };
 
-                pos.trades.push({
-                    timestamp: trade.timestamp,
-                    side: 'SELL',
-                    price: trade.price,
-                    size: sharesToSell,
-                    usdcSize: sellAmount,
-                    traderPercent: traderSellPercent * 100,
-                    yourSize: sellAmount,
-                });
-
-                yourCapital += sellAmount;
-
-                if (pos.sharesHeld < 0.01) {
-                    pos.closed = true;
-                    // Calculate final P&L
-                    const totalBought = pos.trades
-                        .filter((t) => t.side === 'BUY')
-                        .reduce((sum, t) => sum + t.usdcSize, 0);
-                    const totalSold = pos.trades
-                        .filter((t) => t.side === 'SELL')
-                        .reduce((sum, t) => sum + t.usdcSize, 0);
-                    pos.pnl = totalSold - totalBought;
-                }
-
-                copiedTrades++;
+                executeBuyTrade(aggregatedTrade, totalUsdcSize);
             } else {
-                skippedTrades++;
+                // Skip - total too small
+                skippedTrades += pendingTrades.length;
             }
         }
     }
@@ -422,8 +571,8 @@ async function simulateCopyTrading(trades: Trade[]): Promise<SimulationResult> {
 
     return {
         id: `sim_${TRADER_ADDRESS.slice(0, 8)}_${Date.now()}`,
-        name: `FIXED_${TRADER_ADDRESS.slice(0, 6)}_${HISTORY_DAYS}d_copy${COPY_PERCENTAGE}pct`,
-        logic: 'fixed_percentage',
+        name: `${COPY_STRATEGY_CONFIG.strategy}_${TRADER_ADDRESS.slice(0, 6)}_${HISTORY_DAYS}d`,
+        logic: COPY_STRATEGY_CONFIG.strategy.toLowerCase(),
         timestamp: Date.now(),
         traderAddress: TRADER_ADDRESS,
         startingCapital: STARTING_CAPITAL,
@@ -443,16 +592,31 @@ async function simulateCopyTrading(trades: Trade[]): Promise<SimulationResult> {
 
 function printReport(result: SimulationResult) {
     console.log('\n' + colors.cyan('═'.repeat(80)));
-    console.log(colors.cyan('  📊 COPY TRADING SIMULATION REPORT (FIXED ALGORITHM)'));
+    console.log(colors.cyan('  📊 COPY TRADING SIMULATION REPORT'));
     console.log(colors.cyan('═'.repeat(80)) + '\n');
 
     console.log('Trader:', colors.blue(result.traderAddress));
-    console.log(
-        'Copy %:',
-        colors.yellow(`${COPY_PERCENTAGE}%`),
-        colors.gray('(of trader order size)')
-    );
-    console.log('Multiplier:', colors.yellow(`${MULTIPLIER}x`));
+    console.log('Strategy:', colors.yellow(COPY_STRATEGY_CONFIG.strategy));
+    console.log('Copy Size:', colors.yellow(`${COPY_STRATEGY_CONFIG.copySize}`));
+
+    // Show tiered multipliers if configured
+    if (COPY_STRATEGY_CONFIG.tieredMultipliers && COPY_STRATEGY_CONFIG.tieredMultipliers.length > 0) {
+        console.log('Tiered Multipliers:', colors.yellow('Enabled'));
+        COPY_STRATEGY_CONFIG.tieredMultipliers.forEach(tier => {
+            const rangeStr = tier.max === null ? `$${tier.min}+` : `$${tier.min}-${tier.max}`;
+            console.log(`  ${rangeStr}: ${tier.multiplier}x`);
+        });
+    } else if (COPY_STRATEGY_CONFIG.tradeMultiplier && COPY_STRATEGY_CONFIG.tradeMultiplier !== 1.0) {
+        console.log('Multiplier:', colors.yellow(`${COPY_STRATEGY_CONFIG.tradeMultiplier}x`));
+    }
+
+    console.log('Max Order Size:', colors.gray(`$${COPY_STRATEGY_CONFIG.maxOrderSizeUSD}`));
+    console.log('Min Order Size:', colors.gray(`$${COPY_STRATEGY_CONFIG.minOrderSizeUSD}`));
+
+    if (TRADE_AGGREGATION_ENABLED) {
+        console.log('Trade Aggregation:', colors.yellow(`Enabled (${TRADE_AGGREGATION_WINDOW_SECONDS}s window)`));
+    }
+
     console.log();
 
     console.log(colors.bold('Capital:'));
@@ -479,7 +643,7 @@ function printReport(result: SimulationResult) {
     console.log(`  Total trades:  ${colors.cyan(String(result.totalTrades))}`);
     console.log(`  Copied:        ${colors.green(String(result.copiedTrades))}`);
     console.log(
-        `  Skipped:       ${colors.yellow(String(result.skippedTrades))} (below $${MIN_ORDER_SIZE} minimum)`
+        `  Skipped:       ${colors.yellow(String(result.skippedTrades))} (below minimum or insufficient funds)`
     );
     console.log();
 
@@ -530,11 +694,22 @@ function printReport(result: SimulationResult) {
 }
 
 async function main() {
-    console.log(colors.cyan('\n🚀 POLYMARKET COPY TRADING PROFITABILITY SIMULATOR (FIXED)\n'));
+    console.log(colors.cyan('\n🚀 POLYMARKET COPY TRADING PROFITABILITY SIMULATOR\n'));
     console.log(colors.gray(`Trader: ${TRADER_ADDRESS}`));
     console.log(colors.gray(`Starting Capital: $${STARTING_CAPITAL}`));
-    console.log(colors.gray(`Copy Percentage: ${COPY_PERCENTAGE}% (of trader order size)`));
-    console.log(colors.gray(`Multiplier: ${MULTIPLIER}x`));
+    console.log(colors.gray(`Strategy: ${COPY_STRATEGY_CONFIG.strategy}`));
+    console.log(colors.gray(`Copy Size: ${COPY_STRATEGY_CONFIG.copySize}`));
+
+    if (COPY_STRATEGY_CONFIG.tieredMultipliers && COPY_STRATEGY_CONFIG.tieredMultipliers.length > 0) {
+        console.log(colors.gray(`Tiered Multipliers: ${COPY_STRATEGY_CONFIG.tieredMultipliers.length} tiers configured`));
+    } else if (COPY_STRATEGY_CONFIG.tradeMultiplier && COPY_STRATEGY_CONFIG.tradeMultiplier !== 1.0) {
+        console.log(colors.gray(`Multiplier: ${COPY_STRATEGY_CONFIG.tradeMultiplier}x`));
+    }
+
+    if (TRADE_AGGREGATION_ENABLED) {
+        console.log(colors.gray(`Trade Aggregation: Enabled (${TRADE_AGGREGATION_WINDOW_SECONDS}s window)`));
+    }
+
     console.log(
         colors.gray(`History window: ${HISTORY_DAYS} day(s), max trades: ${MAX_TRADES_LIMIT}\n`)
     );
@@ -558,7 +733,8 @@ async function main() {
             if (!raw) return '';
             return '_' + raw.trim().replace(/[^a-zA-Z0-9-_]+/g, '-');
         })();
-        const filename = `fixed_logic_${TRADER_ADDRESS}_${HISTORY_DAYS}d_copy${COPY_PERCENTAGE}pct${tag}_${new Date().toISOString().split('T')[0]}.json`;
+        const strategyName = COPY_STRATEGY_CONFIG.strategy.toLowerCase();
+        const filename = `${strategyName}_${TRADER_ADDRESS}_${HISTORY_DAYS}d${tag}_${new Date().toISOString().split('T')[0]}.json`;
         const filepath = path.join(resultsDir, filename);
 
         fs.writeFileSync(filepath, JSON.stringify(result, null, 2), 'utf8');
